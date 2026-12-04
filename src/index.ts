@@ -29,6 +29,10 @@ import {
   HandleRequestContext,
 } from "./cdn";
 import { verifyStatusChallenge } from "./status";
+import {
+  purchaseLicenseToken as purchaseLicenseTokenHelper,
+  PurchaseLicenseTokenParams,
+} from "./purchase";
 import { SDK_VERSION } from "./version";
 import {
   CloudFrontRequestEvent,
@@ -60,6 +64,7 @@ export {
   CDNStatusDescription,
   UsageType,
 };
+export type { PurchaseLicenseTokenParams };
 export type {
   SupertabConnectConfig,
   RSLVerificationResult,
@@ -595,6 +600,16 @@ export class SupertabConnect {
       },
       SupertabConnect.baseUrl
     );
+  }
+
+  /**
+   * MVP: as the partner buyer, buy a license token with the Supertab buyer kit instead of
+   * client credentials. Connect sells only to that buyer and only for its friendly merchant.
+   * Node only; needs the kit installed and onboarded. Bought tokens are cached per origin until
+   * they expire, because every uncached call is a new card charge.
+   */
+  static async purchaseLicenseToken(options: PurchaseLicenseTokenParams): Promise<string> {
+    return purchaseLicenseTokenHelper(options, SupertabConnect.baseUrl);
   }
 
   /**
