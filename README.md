@@ -349,6 +349,8 @@ Handles an incoming request end-to-end: extracts the license token from the `Aut
 
 **Returns:** `HandlerResult` — one of `{ action: "allow", headers? }`, `{ action: "block", status, body, headers }`, or `{ action: "respond", status, body, headers }` (the SDK serving its own response, e.g. the [status endpoint](#status-endpoint)). In observe mode, a bot without a token is allowed through with RSL signal headers (`X-RSL-Status: token_required`); the analytics event still records `final_action: "observe"`.
 
+`GET` and `HEAD` requests for `/robots.txt` and `/license.xml` are always allowed, in every enforcement mode and with or without a token, so crawlers can read both files before they hold a license. Only the exact path at the site root matches (case-sensitive, no trailing slash, query string ignored). A token sent with such a request is not verified. The analytics event is still emitted, with `final_action: "allow"`.
+
 ### `cloudflareHandleRequests(request, env, ctx): Promise<Response>` (static)
 
 Convenience handler for Cloudflare Workers. Reads config from Worker environment bindings (`MERCHANT_API_KEY`).

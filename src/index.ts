@@ -81,6 +81,10 @@ export { DEFAULT_BACKGROUND_WORK_TIMEOUT_MS } from "./cdn";
 
 const LICENSE_PREFIX = "License ";
 
+// Files a crawler has to read before it can know whether it needs a token at all, so they
+// are never gated. Matched against the exact, case-sensitive path at the site root.
+const PUBLIC_FILE_PATHS: readonly string[] = ["/robots.txt", "/license.xml"];
+
 /**
  * SupertabConnect class provides higher level methods
  * for using Supertab Connect within supported CDN integrations
@@ -454,6 +458,25 @@ export class SupertabConnect {
     const auth = request.headers.get("Authorization") || "";
     const token = auth.startsWith(LICENSE_PREFIX) ? auth.slice(LICENSE_PREFIX.length) : null;
     const hasToken = token !== null;
+
+    // robots.txt and license.xml are readable by everyone, in every enforcement mode: a
+    // crawler fetches them without a token to learn the site's terms, and a blocked
+    // robots.txt reads as "no rules" rather than "keep out". Reads only (GET and HEAD); the
+    // request still produces an analytics event. A token that is present is not verified,
+    // so it is reported as "not_validated" and no usage event is recorded for it.
+    if (
+      (request.method === "GET" || request.method === "HEAD") &&
+      PUBLIC_FILE_PATHS.some((path) => request.url.includes(path)) &&
+      PUBLIC_FILE_PATHS.includes(new URL(request.url).pathname)
+    ) {
+      emit({
+        hasToken,
+        tokenOutcome: hasToken ? "not_validated" : "absent",
+        finalAction: "allow",
+        enforcementMode: this.enforcement,
+      });
+      return { action: HandlerAction.ALLOW };
+    }
     const rawUrl = request.url;
     const userAgent = request.headers.get("User-Agent") || "unknown";
 
