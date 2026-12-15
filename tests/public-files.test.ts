@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { SupertabConnect, HandlerAction, EnforcementMode, LicenseTokenInvalidReason } from "../src/index";
 import { AnalyticsEvent, AnalyticsTransport } from "../src/analytics/types";
 import * as license from "../src/license";
+import { handleCloudflareRequest, handleCloudfrontRequest, handleFastlyRequest } from "../src/cdn";
+import { CloudFrontRequestEvent } from "../src/types";
 
 class RecordingTransport implements AnalyticsTransport {
   public events: AnalyticsEvent[] = [];
@@ -82,19 +84,54 @@ describe("handleRequest: robots.txt and license.xml are always readable", () => 
       expect(result.action).toBe(HandlerAction.ALLOW);
     });
 
-    it(`allows ${path} without verifying a token that is present`, async () => {
-      const { sdk, transport } = setup();
+    // A token on these paths is handled exactly as on any other path.
+    for (const mode of [EnforcementMode.ENFORCE, EnforcementMode.OBSERVE]) {
+      it(`verifies a token that is present and blocks it when invalid: GET ${path} in ${mode} mode`, async () => {
+        const { sdk, transport } = setup(mode);
+
+        const result = await sdk.handleRequest(request(`https://example.com${path}`, { token: "any-token" }));
+
+        expect(verifySpy).toHaveBeenCalledTimes(1);
+        expect(result.action).toBe(HandlerAction.BLOCK);
+        if (result.action === HandlerAction.BLOCK) expect(result.status).toBe(401);
+        expect(transport.events).toHaveLength(1);
+        expect(transport.events[0]).toMatchObject({
+          has_token: true,
+          token_outcome: "expired",
+          final_action: "block",
+          enforcement_mode: mode,
+        });
+      });
+
+      it(`verifies a token that is present and allows it when valid: GET ${path} in ${mode} mode`, async () => {
+        verifySpy.mockResolvedValue({ valid: true } as never);
+        const { sdk, transport } = setup(mode);
+
+        const result = await sdk.handleRequest(request(`https://example.com${path}`, { token: "any-token" }));
+
+        expect(verifySpy).toHaveBeenCalledTimes(1);
+        expect(result).toEqual({ action: HandlerAction.ALLOW });
+        expect(transport.events[0]).toMatchObject({
+          has_token: true,
+          token_outcome: "valid",
+          final_action: "allow",
+          enforcement_mode: mode,
+        });
+      });
+    }
+
+    it(`allows a token unverified in disabled mode, as on any path: GET ${path}`, async () => {
+      const { sdk, transport } = setup(EnforcementMode.DISABLED);
 
       const result = await sdk.handleRequest(request(`https://example.com${path}`, { token: "any-token" }));
 
-      expect(result).toEqual({ action: HandlerAction.ALLOW });
       expect(verifySpy).not.toHaveBeenCalled();
-      expect(transport.events).toHaveLength(1);
+      expect(result).toEqual({ action: HandlerAction.ALLOW });
       expect(transport.events[0]).toMatchObject({
         has_token: true,
         token_outcome: "not_validated",
         final_action: "allow",
-        enforcement_mode: "enforce",
+        enforcement_mode: "disabled",
       });
     });
 
@@ -149,10 +186,206 @@ describe("handleRequest: robots.txt and license.xml are always readable", () => 
     });
   }
 
+  // A Request's URL is already normalised by the Request constructor, so dot segments
+  // (plain or percent-encoded) that resolve to a public file count as that file.
+  const NORMALISED_TO_PUBLIC = [
+    "/static/../robots.txt",
+    "/%2e%2e/robots.txt",
+    "/a/%2E%2E/robots.txt",
+    "/static/.%2e/license.xml",
+    "/./license.xml",
+  ];
+  for (const path of NORMALISED_TO_PUBLIC) {
+    it(`allows a direct caller's Request for ${path}, whose URL is already normalised`, async () => {
+      const { sdk } = setup();
+      const req = request(`https://example.com${path}`);
+      expect(PUBLIC_PATHS).toContain(new URL(req.url).pathname);
+      const result = await sdk.handleRequest(req);
+      expect(result).toEqual({ action: HandlerAction.ALLOW });
+    });
+  }
+
+  it("blocks when context.forwardedPath is not exactly a public file, whatever the URL says", async () => {
+    const { sdk, transport } = setup();
+    for (const forwardedPath of ["/article", "/static/../robots.txt", "/%2e%2e/robots.txt"]) {
+      const result = await sdk.handleRequest(request("https://example.com/robots.txt"), { forwardedPath });
+      expect(result.action).toBe(HandlerAction.BLOCK);
+    }
+    expect(transport.events.map((e) => e.final_action)).toEqual(["block", "block", "block"]);
+  });
+
+  it("blocks when the URL is not a public file, whatever context.forwardedPath says", async () => {
+    const { sdk } = setup();
+    const result = await sdk.handleRequest(request("https://example.com/article"), {
+      forwardedPath: "/robots.txt",
+    });
+    expect(result.action).toBe(HandlerAction.BLOCK);
+  });
+
   it("still blocks an invalid token on other paths", async () => {
     const { sdk } = setup();
     const result = await sdk.handleRequest(request("https://example.com/article", { token: "any-token" }));
     expect(verifySpy).toHaveBeenCalledTimes(1);
     expect(result.action).toBe(HandlerAction.BLOCK);
+  });
+});
+
+// The CDN adapters check one request and forward another: Fastly and CloudFront build the
+// checked URL from X-Original-Request-URL when present, and CloudFront forwards its raw URI.
+// The exemption must follow the request the origin actually receives, byte for byte.
+describe("CDN adapters: the exemption follows the forwarded request", () => {
+  // Raw paths no adapter may exempt, though each resolves to a public file once normalised.
+  const RAW_DOT_SEGMENTS = [
+    "/static/../robots.txt",
+    "/%2e%2e/robots.txt",
+    "/a/%2E%2E/robots.txt",
+    "/static/.%2e/license.xml",
+    "/./license.xml",
+  ];
+
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    SupertabConnect.resetInstance();
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("origin", { status: 200 }));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    SupertabConnect.resetInstance();
+  });
+
+  // A Request-like object whose url keeps dot segments, as a runtime may hand it over;
+  // Node's Request would normalise them away.
+  function rawRequest(url: string, headers: Record<string, string> = {}): Request {
+    return {
+      url,
+      method: "GET",
+      headers: new Headers({ "User-Agent": "SupertabBot/1.0", ...headers }),
+    } as unknown as Request;
+  }
+
+  describe("Fastly", () => {
+    it("blocks when the header says /robots.txt but /article is forwarded", async () => {
+      const { sdk } = setup();
+      const req = request("https://example.com/article");
+      req.headers.set("X-Original-Request-URL", "https://example.com/robots.txt");
+
+      const response = await handleFastlyRequest(sdk, req, "origin");
+
+      expect(response.status).toBe(401);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it("blocks when the header says /article but /robots.txt is forwarded", async () => {
+      const { sdk } = setup();
+      const req = request("https://example.com/robots.txt");
+      req.headers.set("X-Original-Request-URL", "https://example.com/article");
+
+      const response = await handleFastlyRequest(sdk, req, "origin");
+
+      expect(response.status).toBe(401);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it("allows when the header and the forwarded request agree on /license.xml", async () => {
+      const { sdk } = setup();
+      const req = request("https://example.com/license.xml?v=1");
+      req.headers.set("X-Original-Request-URL", "https://example.com/license.xml");
+
+      const response = await handleFastlyRequest(sdk, req, "origin");
+
+      expect(response.status).toBe(200);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("blocks a forwarded URL whose query merely contains /robots.txt", async () => {
+      const { sdk } = setup();
+      const req = rawRequest("https://example.com?next=/robots.txt", {
+        "X-Original-Request-URL": "https://example.com/robots.txt",
+      });
+
+      const response = await handleFastlyRequest(sdk, req, "origin");
+
+      expect(response.status).toBe(401);
+    });
+
+    for (const path of RAW_DOT_SEGMENTS) {
+      it(`blocks a forwarded raw path ${path}`, async () => {
+        const { sdk } = setup();
+
+        const response = await handleFastlyRequest(sdk, rawRequest(`https://example.com${path}`), "origin");
+
+        expect(response.status).toBe(401);
+        expect(fetchSpy).not.toHaveBeenCalled();
+      });
+    }
+  });
+
+  describe("CloudFront", () => {
+    function event(uri: string, originalUrl?: string): CloudFrontRequestEvent {
+      const headers: Record<string, { key?: string; value: string }[]> = {
+        host: [{ key: "Host", value: "example.com" }],
+        "user-agent": [{ key: "User-Agent", value: "SupertabBot/1.0" }],
+      };
+      if (originalUrl) headers["x-original-request-url"] = [{ key: "X-Original-Request-URL", value: originalUrl }];
+      return {
+        Records: [{ cf: { config: { requestId: "req-1" }, request: { uri, method: "GET", querystring: "", headers } } }],
+      } as unknown as CloudFrontRequestEvent;
+    }
+
+    it("blocks when the header says /robots.txt but /article is forwarded", async () => {
+      const { sdk } = setup();
+      const result: any = await handleCloudfrontRequest(sdk, event("/article", "example.com/robots.txt"));
+      expect(result.status).toBe("401");
+    });
+
+    it("blocks when the header says /article but /robots.txt is forwarded", async () => {
+      const { sdk } = setup();
+      const result: any = await handleCloudfrontRequest(sdk, event("/robots.txt", "example.com/article"));
+      expect(result.status).toBe("401");
+    });
+
+    it("forwards the request when the header and the URI agree on /robots.txt", async () => {
+      const { sdk } = setup();
+      const ev = event("/robots.txt", "example.com/robots.txt");
+      const result = await handleCloudfrontRequest(sdk, ev);
+      expect(result).toBe(ev.Records[0].cf.request);
+    });
+
+    it("forwards /license.xml without the header (viewer-request)", async () => {
+      const { sdk } = setup();
+      const ev = event("/license.xml");
+      const result = await handleCloudfrontRequest(sdk, ev);
+      expect(result).toBe(ev.Records[0].cf.request);
+    });
+
+    for (const path of RAW_DOT_SEGMENTS) {
+      it(`blocks a forwarded raw URI ${path}`, async () => {
+        const { sdk } = setup();
+        const result: any = await handleCloudfrontRequest(sdk, event(path));
+        expect(result.status).toBe("401");
+      });
+    }
+  });
+
+  describe("Cloudflare", () => {
+    const ctx = { waitUntil: () => {} };
+
+    it("allows /robots.txt and forwards it", async () => {
+      const { sdk } = setup();
+      const response = await handleCloudflareRequest(sdk, request("https://example.com/robots.txt"), ctx);
+      expect(response.status).toBe(200);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    for (const path of RAW_DOT_SEGMENTS) {
+      it(`blocks a request whose raw URL path is ${path}`, async () => {
+        const { sdk } = setup();
+        const response = await handleCloudflareRequest(sdk, rawRequest(`https://example.com${path}`), ctx);
+        expect(response.status).toBe(401);
+        expect(fetchSpy).not.toHaveBeenCalled();
+      });
+    }
   });
 });

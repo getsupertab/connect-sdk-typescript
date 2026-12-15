@@ -459,24 +459,6 @@ export class SupertabConnect {
     const token = auth.startsWith(LICENSE_PREFIX) ? auth.slice(LICENSE_PREFIX.length) : null;
     const hasToken = token !== null;
 
-    // robots.txt and license.xml are readable by everyone, in every enforcement mode: a
-    // crawler fetches them without a token to learn the site's terms, and a blocked
-    // robots.txt reads as "no rules" rather than "keep out". Reads only (GET and HEAD); the
-    // request still produces an analytics event. A token that is present is not verified,
-    // so it is reported as "not_validated" and no usage event is recorded for it.
-    if (
-      (request.method === "GET" || request.method === "HEAD") &&
-      PUBLIC_FILE_PATHS.some((path) => request.url.includes(path)) &&
-      PUBLIC_FILE_PATHS.includes(new URL(request.url).pathname)
-    ) {
-      emit({
-        hasToken,
-        tokenOutcome: hasToken ? "not_validated" : "absent",
-        finalAction: "allow",
-        enforcementMode: this.enforcement,
-      });
-      return { action: HandlerAction.ALLOW };
-    }
     const rawUrl = request.url;
     const userAgent = request.headers.get("User-Agent") || "unknown";
 
@@ -533,7 +515,27 @@ export class SupertabConnect {
       return { action: HandlerAction.ALLOW };
     }
 
-    // No token from here on
+    // No token from here on.
+    // robots.txt and license.xml are readable without a token, in every enforcement mode: a
+    // crawler fetches them to learn the site's terms before it holds a license, and a blocked
+    // robots.txt reads as "no rules" rather than "keep out". Reads only (GET and HEAD). A token
+    // that is sent was already handled above, exactly as on any other path. The request URL's
+    // path must match exactly and, when a CDN adapter forwards a different request to the
+    // origin, so must that request's raw path (context.forwardedPath).
+    if (
+      (request.method === "GET" || request.method === "HEAD") &&
+      PUBLIC_FILE_PATHS.includes(new URL(rawUrl).pathname) &&
+      (context?.forwardedPath === undefined || PUBLIC_FILE_PATHS.includes(context.forwardedPath))
+    ) {
+      emit({
+        hasToken,
+        tokenOutcome: "absent",
+        finalAction: "allow",
+        enforcementMode: this.enforcement,
+      });
+      return { action: HandlerAction.ALLOW };
+    }
+
     const isBot = this.botDetector?.(request, ctx) ?? false;
 
     if (!isBot) {
