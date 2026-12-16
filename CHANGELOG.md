@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0] — 2026-12-16
+
+### Changed
+
+- **`robots.txt` and `license.xml` are always readable.** `handleRequest` now allows `GET` and
+  `HEAD` requests for `/robots.txt` and `/license.xml` in every enforcement mode, with or
+  without a license token, so a site that runs the SDK without a CDN no longer has to skip
+  `handleRequest` for those two files. The result is a bare allow with no RSL headers, also in
+  observe mode, and the bot detector is not called. A token sent with such a request is not
+  verified and not billed. When analytics is enabled the read is recorded with
+  `final_action: "allow"`, and with `token_outcome: "not_validated"` when a token was sent.
+  Only the exact, case-sensitive path at the site root matches; the query string is ignored.
+  Other methods on those paths, and every other path, behave as before.
+
+### Added
+
+- **`forwardedPath` on the request context.** Optional. The Cloudflare, Fastly and CloudFront
+  handlers set it to the raw path of the request they forward to the origin. When it is set,
+  the exemption above applies only if it equals the URL's path, so a request whose origin URL
+  was rewritten cannot be exempted as one of the two files. Direct callers that forward a
+  different path can set it themselves.
+
 ## [2.5.0] — 2026-09-21
 
 ### Added
