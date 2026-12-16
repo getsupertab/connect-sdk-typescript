@@ -244,6 +244,41 @@ describe("handleRequest: robots.txt and license.xml are always readable", () => 
     expect(result.action).toBe(HandlerAction.BLOCK);
   });
 
+  // The URL and context.forwardedPath must name the same public file: each being one of the
+  // two is not enough, so the request is handled as any other.
+  const MISMATCHED = [
+    { url: "/robots.txt", forwardedPath: "/license.xml" },
+    { url: "/license.xml", forwardedPath: "/robots.txt" },
+  ];
+  for (const { url, forwardedPath } of MISMATCHED) {
+    it(`blocks a bot without a token when the URL is ${url} but context.forwardedPath is ${forwardedPath}`, async () => {
+      const { sdk, transport, botDetector } = setup();
+
+      const result = await sdk.handleRequest(request(`https://example.com${url}`), { forwardedPath });
+
+      expect(result.action).toBe(HandlerAction.BLOCK);
+      if (result.action === HandlerAction.BLOCK) expect(result.status).toBe(401);
+      expect(botDetector).toHaveBeenCalledTimes(1);
+      expect(verifySpy).not.toHaveBeenCalled();
+      expect(transport.events).toHaveLength(1);
+      expect(transport.events[0]).toMatchObject({ has_token: false, token_outcome: "absent", final_action: "block" });
+    });
+
+    it(`verifies a token when the URL is ${url} but context.forwardedPath is ${forwardedPath}`, async () => {
+      const { sdk, transport } = setup();
+
+      const result = await sdk.handleRequest(request(`https://example.com${url}`, { token: "any-token" }), {
+        forwardedPath,
+      });
+
+      expect(verifySpy).toHaveBeenCalledTimes(1);
+      expect(result.action).toBe(HandlerAction.BLOCK);
+      if (result.action === HandlerAction.BLOCK) expect(result.status).toBe(401);
+      expect(transport.events).toHaveLength(1);
+      expect(transport.events[0]).toMatchObject({ has_token: true, token_outcome: "expired", final_action: "block" });
+    });
+  }
+
   it("still blocks an invalid token on other paths", async () => {
     const { sdk } = setup();
     const result = await sdk.handleRequest(request("https://example.com/article", { token: "any-token" }));

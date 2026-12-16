@@ -469,12 +469,13 @@ export class SupertabConnect {
     // blocked robots.txt reads as "no rules" rather than "keep out". Reads only (GET and HEAD).
     // A token sent with such a read is not verified and not billed; analytics records it as
     // "not_validated", as DISABLED mode does. The request URL's path must match exactly and,
-    // when a CDN adapter forwards a different request to the origin, so must that request's
-    // raw path (context.forwardedPath).
+    // when a CDN adapter forwards a different request to the origin, that request's raw path
+    // (context.forwardedPath) must be the same path.
+    const pathname = new URL(rawUrl).pathname;
     if (
       (request.method === "GET" || request.method === "HEAD") &&
-      PUBLIC_FILE_PATHS.includes(new URL(rawUrl).pathname) &&
-      (context?.forwardedPath === undefined || PUBLIC_FILE_PATHS.includes(context.forwardedPath))
+      PUBLIC_FILE_PATHS.includes(pathname) &&
+      (context?.forwardedPath === undefined || context.forwardedPath === pathname)
     ) {
       emit({
         hasToken,
