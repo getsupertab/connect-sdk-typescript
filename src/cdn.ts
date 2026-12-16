@@ -116,6 +116,27 @@ export interface HandleRequestContext {
   tlsFingerprint?: string | null;
   // Capture-v2 CDN plumbing not derivable from the portable Request.
   cdnSignals?: CdnRequestSignals;
+  // Raw path (no query) of the request actually forwarded to the origin, as the origin will
+  // receive it: no dot-segment removal, no decoding. Set by the CDN adapters, whose checked
+  // URL can differ from what they forward. When set, the robots.txt / license.xml exemption
+  // also requires this to be exactly one of those paths. It can only narrow the exemption.
+  forwardedPath?: string;
+}
+
+/**
+ * The path of an absolute URL exactly as written: dot segments and percent-encodings are
+ * kept, and the query and fragment are dropped. An empty path (e.g. "https://host?q") is "/".
+ */
+function rawPathOf(url: string): string {
+  const schemeEnd = url.indexOf("://");
+  const authorityStart = schemeEnd === -1 ? 0 : schemeEnd + 3;
+  // The authority ends at the first "/", "?" or "#"; only a "/" starts a path.
+  const authorityLength = url.slice(authorityStart).search(/[/?#]/);
+  if (authorityLength === -1) return "/";
+  const pathStart = authorityStart + authorityLength;
+  if (url[pathStart] !== "/") return "/";
+  const pathLength = url.slice(pathStart).search(/[?#]/);
+  return pathLength === -1 ? url.slice(pathStart) : url.slice(pathStart, pathStart + pathLength);
 }
 
 // Interface for what the CDN handlers need - avoids circular dependency
@@ -155,6 +176,9 @@ export async function handleCloudflareRequest(
     requestAsn: typeof cf?.asn === "number" ? cf.asn : null,
     tlsFingerprint: cf?.botManagement?.ja3Hash ?? null,
     cdnSignals: cf ? extractCloudflareCdnSignals(cf) : undefined,
+    // The request is forwarded as is (or with the normalised form of this path, given
+    // originUrl), so its raw path is the strictest view of what the origin receives.
+    forwardedPath: rawPathOf(request.url),
   });
 
   // BLOCK / RESPOND already carried their own status out of handleRequest, which attaches the
@@ -281,6 +305,9 @@ export async function handleFastlyRequest(
       // No event field for JA4 in the Compute runtime — header (VCL) only.
       tls_fingerprint_ja4: request.headers.get("fastly-client-ja4"),
     },
+    // The decision URL above may come from X-Original-Request-URL, but `request` itself is
+    // what goes to the origin backend.
+    forwardedPath: rawPathOf(request.url),
   });
 
   // See handleCloudflareRequest for both: non-ALLOW returns before the try, and the origin
@@ -421,6 +448,9 @@ export async function handleCloudfrontRequest<TRequest extends Record<string, an
     requestAsn: parseAsn(asnHeader),
     tlsFingerprint: headers.get("cloudfront-viewer-ja3-fingerprint") ?? null,
     cdnSignals: extractCloudfrontCdnSignals(headers),
+    // cfRequest is returned to CloudFront and forwarded with this URI, whatever the
+    // X-Original-Request-URL header said.
+    forwardedPath: cfRequest.uri,
   });
 
   // Drain the pending calls before returning. The promises swallow their own errors, so

@@ -34,8 +34,8 @@ async function main() {
       enforcement: input.enforcement as EnforcementMode,
       botDetector: input.use_default_bot_detector ? defaultBotDetector : undefined,
     }, true);
-    const req = input.request as { url: string; headers: Record<string, string> };
-    const res: any = await inst.handleRequest(new Request(req.url, { headers: req.headers }));
+    const req = input.request as { url: string; method?: string; headers: Record<string, string> };
+    const res: any = await inst.handleRequest(new Request(req.url, { method: req.method, headers: req.headers }));
     const headers = new Headers(res.headers ?? {});
     return print({ action: res.action, status: res.status ?? null, headers: rslHeaders(headers) });
   }

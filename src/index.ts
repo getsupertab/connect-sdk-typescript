@@ -81,6 +81,10 @@ export { DEFAULT_BACKGROUND_WORK_TIMEOUT_MS } from "./cdn";
 
 const LICENSE_PREFIX = "License ";
 
+// Files a crawler has to read before it can know whether it needs a token at all, so they
+// are never gated. Matched against the exact, case-sensitive path at the site root.
+const PUBLIC_FILE_PATHS: readonly string[] = ["/robots.txt", "/license.xml"];
+
 /**
  * SupertabConnect class provides higher level methods
  * for using Supertab Connect within supported CDN integrations
@@ -454,10 +458,33 @@ export class SupertabConnect {
     const auth = request.headers.get("Authorization") || "";
     const token = auth.startsWith(LICENSE_PREFIX) ? auth.slice(LICENSE_PREFIX.length) : null;
     const hasToken = token !== null;
+
     const rawUrl = request.url;
     const userAgent = request.headers.get("User-Agent") || "unknown";
 
     const ctx = context?.ctx;
+
+    // robots.txt and license.xml are public, in every enforcement mode and whatever the
+    // Authorization header carries: a crawler fetches them to learn the site's terms, and a
+    // blocked robots.txt reads as "no rules" rather than "keep out". Reads only (GET and HEAD).
+    // A token sent with such a read is not verified and not billed; analytics records it as
+    // "not_validated", as DISABLED mode does. The request URL's path must match exactly and,
+    // when a CDN adapter forwards a different request to the origin, that request's raw path
+    // (context.forwardedPath) must be the same path.
+    const pathname = new URL(rawUrl).pathname;
+    if (
+      (request.method === "GET" || request.method === "HEAD") &&
+      PUBLIC_FILE_PATHS.includes(pathname) &&
+      (context?.forwardedPath === undefined || context.forwardedPath === pathname)
+    ) {
+      emit({
+        hasToken,
+        tokenOutcome: token ? "not_validated" : "absent",
+        finalAction: "allow",
+        enforcementMode: this.enforcement,
+      });
+      return { action: HandlerAction.ALLOW };
+    }
 
     // Token present → validate, regardless of bot detection — except in DISABLED
     // mode, which short-circuits to ALLOW without verification.
