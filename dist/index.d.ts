@@ -335,6 +335,7 @@ interface HandleRequestContext {
     requestAsn?: number | null;
     tlsFingerprint?: string | null;
     cdnSignals?: CdnRequestSignals;
+    forwardedPath?: string;
 }
 
 /**
