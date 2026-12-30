@@ -20,6 +20,23 @@ import { toEventProperties } from "./headers";
 
 const stripTrailingSlash = (value: string) => value.trim().replace(/\/+$/, "");
 
+/** Whether `audience` covers `requestUrl`: same origin, and the same path or one below it. */
+function audienceCoversUrl(audience: string, requestUrl: string): boolean {
+  let audienceUrl: URL;
+  let url: URL;
+  try {
+    audienceUrl = new URL(audience);
+    url = new URL(requestUrl);
+  } catch {
+    return false;
+  }
+  // Schemes without an origin all serialize to "null", so they would match each other.
+  if (audienceUrl.origin === "null" || audienceUrl.origin !== url.origin) return false;
+
+  const basePath = stripTrailingSlash(audienceUrl.pathname);
+  return url.pathname === basePath || url.pathname.startsWith(`${basePath}/`);
+}
+
 function reasonToErrorDescription(reason: LicenseTokenInvalidReason): string {
   switch (reason) {
     case LicenseTokenInvalidReason.MISSING_TOKEN:
@@ -111,13 +128,14 @@ export async function verifyLicenseToken({
 
   const licenseId: string | undefined = payload.license_id;
 
-  const issuer: string | undefined = payload.iss;
+  // The payload is unverified here, so `iss` may be any JSON type.
+  const issuer: string | undefined = typeof payload.iss === "string" ? payload.iss : undefined;
   const normalizedIssuer = issuer ? stripTrailingSlash(issuer) : undefined;
   const normalizedBaseUrl = stripTrailingSlash(supertabBaseUrl);
 
   if (!normalizedIssuer || !normalizedIssuer.startsWith(normalizedBaseUrl)) {
     if (debug) {
-      console.error("License JWT issuer is missing or malformed:", issuer);
+      console.error("License JWT issuer is missing or malformed:", payload.iss);
     }
     return {
       valid: false,
@@ -133,12 +151,7 @@ export async function verifyLicenseToken({
     ? [payload.aud]
     : [];
 
-  const requestUrlNormalized = stripTrailingSlash(requestUrl);
-  const matchesRequestUrl = audienceValues.some((value) => {
-    const normalizedAudience = stripTrailingSlash(value);
-    if (!normalizedAudience) return false;
-    return requestUrlNormalized.startsWith(normalizedAudience);
-  });
+  const matchesRequestUrl = audienceValues.some((value) => audienceCoversUrl(value, requestUrl));
 
   if (!matchesRequestUrl) {
     if (debug) {
@@ -226,7 +239,19 @@ export async function verifyLicenseToken({
         console.debug("Key not found in cached JWKS, clearing cache and retrying...");
       }
       clearJwksCache();
-      return await verify();
+      try {
+        return await verify();
+      } catch (retryError) {
+        if (retryError instanceof JwksKeyNotFoundError) {
+          return {
+            valid: false,
+            reason: LicenseTokenInvalidReason.SIGNATURE_VERIFICATION_FAILED,
+            error: reasonToErrorDescription(LicenseTokenInvalidReason.SIGNATURE_VERIFICATION_FAILED),
+            licenseId,
+          };
+        }
+        throw retryError;
+      }
     }
     throw error;
   }
