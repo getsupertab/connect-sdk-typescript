@@ -335,7 +335,7 @@ describe("CDN adapters: the exemption follows the forwarded request", () => {
       const req = request("https://example.com/article");
       req.headers.set("X-Original-Request-URL", "https://example.com/robots.txt");
 
-      const response = await handleFastlyRequest(sdk, req, "origin");
+      const response = await handleFastlyRequest(sdk, req, "origin", undefined, undefined, undefined, true);
 
       expect(response.status).toBe(401);
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -346,7 +346,7 @@ describe("CDN adapters: the exemption follows the forwarded request", () => {
       const req = request("https://example.com/robots.txt");
       req.headers.set("X-Original-Request-URL", "https://example.com/article");
 
-      const response = await handleFastlyRequest(sdk, req, "origin");
+      const response = await handleFastlyRequest(sdk, req, "origin", undefined, undefined, undefined, true);
 
       expect(response.status).toBe(401);
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -369,7 +369,7 @@ describe("CDN adapters: the exemption follows the forwarded request", () => {
       const req = request("https://example.com/article", { token: "other-path-token" });
       req.headers.set("X-Original-Request-URL", "https://example.com/robots.txt");
 
-      const response = await handleFastlyRequest(sdk, req, "origin");
+      const response = await handleFastlyRequest(sdk, req, "origin", undefined, undefined, undefined, true);
 
       expect(verifySpy).toHaveBeenCalledTimes(1);
       // An audience mismatch blocks with 403.
@@ -382,7 +382,7 @@ describe("CDN adapters: the exemption follows the forwarded request", () => {
       const req = request("https://example.com/license.xml?v=1");
       req.headers.set("X-Original-Request-URL", "https://example.com/license.xml");
 
-      const response = await handleFastlyRequest(sdk, req, "origin");
+      const response = await handleFastlyRequest(sdk, req, "origin", undefined, undefined, undefined, true);
 
       expect(response.status).toBe(200);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -394,7 +394,7 @@ describe("CDN adapters: the exemption follows the forwarded request", () => {
         "X-Original-Request-URL": "https://example.com/robots.txt",
       });
 
-      const response = await handleFastlyRequest(sdk, req, "origin");
+      const response = await handleFastlyRequest(sdk, req, "origin", undefined, undefined, undefined, true);
 
       expect(response.status).toBe(401);
     });

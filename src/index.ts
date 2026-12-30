@@ -689,6 +689,8 @@ export class SupertabConnect {
    * @param options.connectBackend Backend carrying the SDK's own Connect-API calls — license.xml,
    *   JWKS, events, analytics (default: `stc-backend`). Set it when the service names that backend
    *   differently. Distinct from `originBackend`, which carries viewer traffic to your origin.
+   * @param options.behindVcl Set to `true` when a Fastly VCL service chains requests here and sets
+   *   `X-Original-Request-URL`; the viewer URL is then read from that header (default: false).
    * @returns The origin response for allowed traffic, the license.xml response when `enableRSL`
    *   and the path matches, or the SDK's block/challenge response. Never throws — on an internal
    *   error the request is forwarded to `originBackend` unchanged.
@@ -738,7 +740,8 @@ export class SupertabConnect {
         originBackend,
         rslOptions,
         clientSignals,
-        ctx
+        ctx,
+        options.behindVcl === true
       );
     } catch (err) {
       console.error("[SupertabConnect] fastlyHandleRequests failed:", err);

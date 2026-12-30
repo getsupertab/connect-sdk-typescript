@@ -250,6 +250,12 @@ interface FastlyHandlerBaseOptions {
    * viewer traffic to the merchant origin.
    */
   connectBackend?: string;
+  /**
+   * Set to `true` when a Fastly VCL service chains requests to this Compute service and sets
+   * `X-Original-Request-URL`. The SDK then takes the viewer URL from that header instead of
+   * `request.url`. Default: `false`.
+   */
+  behindVcl?: boolean;
 }
 
 interface FastlyHandlerWithRSL extends FastlyHandlerBaseOptions {
