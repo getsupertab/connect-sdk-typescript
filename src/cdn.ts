@@ -229,13 +229,14 @@ export async function handleCloudflareRequest(
 }
 
 /**
- * Handles an Origin request in Fastly. Expects `X-Original-Request-URL` header to contain the original viewer request URL.
+ * Handles an Origin request in Fastly. The viewer URL is `request.url`, or the `X-Original-Request-URL` header when `behindVcl` is set.
  * @param handler Request handler instance that inspects the request and decides whether to allow or block it.
  * @param request Fastly request to process.
  * @param originBackend Fastly backend name used when forwarding allowed requests to origin.
  * @param rslOptions Optional configuration for serving `/license.xml` directly from the edge.
  * @param rslOptions.baseUrl Base URL used when generating the hosted license XML response.
  * @param rslOptions.merchantSystemUrn Merchant system URN for fetching the license from Supertab Connect.
+ * @param behindVcl Whether a Fastly VCL service chains requests here and sets `X-Original-Request-URL` (default: false).
  */
 export async function handleFastlyRequest(
   handler: RequestHandler,
@@ -257,9 +258,10 @@ export async function handleFastlyRequest(
   // Wraps FetchEvent.waitUntil so post-response analytics emits stay alive until
   // they settle — the BLOCK path returns immediately, with no origin fetch to
   // incidentally keep the instance up.
-  ctx?: ExecutionContext
+  ctx?: ExecutionContext,
+  behindVcl: boolean = false
 ): Promise<Response> {
-  const originalUrl = request.headers.get("x-original-request-url") || request.url;
+  const originalUrl = (behindVcl && request.headers.get("x-original-request-url")) || request.url;
 
   if (rslOptions && new URL(originalUrl).pathname === "/license.xml") {
     return await hostRSLicenseXML(
@@ -353,8 +355,8 @@ function statusDescription(status: number): CDNStatusDescription {
 /**
  * Handles a CloudFront request event (viewer-request or origin-request). At origin-request
  * the X-Original-Request-URL header carries the original viewer URL (the host header is the
- * origin's); at viewer-request the header is absent and the host header IS the viewer host,
- * so the fallback reconstruction below is already correct.
+ * origin's); at viewer-request the host header IS the viewer host, so the URL is built from
+ * the event and the header is ignored.
  * @param handler Request handler used to make the licensing decision for the event.
  * @param event The CloudFront request event (viewer-request or origin-request).
  * @param backgroundWorkTimeoutMs Absolute budget (ms), measured from entry to this function,
@@ -392,7 +394,10 @@ export async function handleCloudfrontRequest<TRequest extends Record<string, an
   const config = event.Records[0].cf.config;
 
   // Convert CloudFront request to Web API Request
-  const viewerRequestUrl = cfRequest.headers?.["x-original-request-url"]?.[0]?.value;
+  const viewerRequestUrl =
+    config?.eventType === "viewer-request"
+      ? undefined
+      : cfRequest.headers?.["x-original-request-url"]?.[0]?.value;
   const originRequestUrl = `${cfRequest.headers.host[0].value}${cfRequest.uri}`;
   const url = `https://${viewerRequestUrl ? viewerRequestUrl : originRequestUrl}${cfRequest.querystring ? "?" + cfRequest.querystring : ""}`;
 
