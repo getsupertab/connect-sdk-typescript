@@ -9,6 +9,7 @@ import {
   RSLVerificationResult,
   ExecutionContext,
   Env,
+  CloudflareHandlerOptions,
   FastlyHandlerOptions,
   FastlyFetchEvent,
 } from "./types";
@@ -67,6 +68,7 @@ export type {
   Env,
   BotDetector,
   HandlerResult,
+  CloudflareHandlerOptions,
   FastlyHandlerOptions,
   FastlyFetchEvent,
   CloudFrontRequestEvent,
@@ -641,19 +643,17 @@ export class SupertabConnect {
    *   so the Worker URL clients hit and the origin URL the Worker forwards to can differ.
    *   Production Cloudflare deployments using Workers Routes can omit this — `fetch(request)`
    *   already resolves to the origin via Cloudflare's edge.
-   * @returns The origin response for allowed traffic, or the SDK's block/challenge response.
+   * @param options.enableRSL Serve license.xml at /license.xml for RSL-compliant clients (default: false)
+   * @param options.merchantSystemUrn Merchant system URN whose license is served. Required when `enableRSL`.
+   * @returns The origin response for allowed traffic, the license.xml response when `enableRSL`
+   *   and the path matches, or the SDK's block/challenge response.
    *   Never throws — on an internal error the request is forwarded to the origin unchanged.
    */
   static async cloudflareHandleRequests(
     request: Request,
     env: Env,
     ctx: ExecutionContext,
-    options?: {
-       botDetector?: BotDetector;
-       enforcement?: EnforcementMode;
-       analyticsEnabled?: boolean;
-       originUrl?: string;
-    }
+    options?: CloudflareHandlerOptions
   ): Promise<Response> {
     try {
       const instance = new SupertabConnect({
@@ -662,7 +662,10 @@ export class SupertabConnect {
         enforcement: options?.enforcement,
         analyticsEnabled: options?.analyticsEnabled,
       });
-      return await handleCloudflareRequest(instance, request, ctx, options?.originUrl);
+      const rslOptions = options?.enableRSL
+        ? { baseUrl: SupertabConnect.baseUrl, merchantSystemUrn: options.merchantSystemUrn }
+        : undefined;
+      return await handleCloudflareRequest(instance, request, ctx, options?.originUrl, rslOptions);
     } catch (err) {
       console.error("[SupertabConnect] cloudflareHandleRequests failed:", err);
       return await fetch(request);

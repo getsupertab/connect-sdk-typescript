@@ -153,12 +153,26 @@ function applyResponseHeaders(response: Response, headers?: Record<string, strin
   return merged;
 }
 
+/** Only reads get the hosted license; other methods are handled like any other request. */
+function isLicenseRead(method: string, url: string): boolean {
+  return (method === "GET" || method === "HEAD") && new URL(url).pathname === "/license.xml";
+}
+
 export async function handleCloudflareRequest(
   handler: RequestHandler,
   request: Request,
   ctx: ExecutionContext,
-  originUrl?: string
+  originUrl?: string,
+  // Set to serve `/license.xml` directly from the edge.
+  rslOptions?: {
+    baseUrl: string;
+    merchantSystemUrn: string;
+  }
 ): Promise<Response> {
+  if (rslOptions && isLicenseRead(request.method, request.url)) {
+    return await hostRSLicenseXML(rslOptions.baseUrl, rslOptions.merchantSystemUrn);
+  }
+
   const cf = (request as unknown as { cf?: Record<string, any> }).cf;
   // Read once and branch on truthiness for both: `.has()` would report `cdn_declared` for a
   // present-but-empty header, whose address normalizes to the "::" sentinel.
@@ -263,7 +277,7 @@ export async function handleFastlyRequest(
 ): Promise<Response> {
   const originalUrl = (behindVcl && request.headers.get("x-original-request-url")) || request.url;
 
-  if (rslOptions && new URL(originalUrl).pathname === "/license.xml") {
+  if (rslOptions && isLicenseRead(request.method, originalUrl)) {
     return await hostRSLicenseXML(
       rslOptions.baseUrl,
       rslOptions.merchantSystemUrn
