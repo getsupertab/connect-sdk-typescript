@@ -183,14 +183,41 @@ interface FastlyFetchEvent {
      */
     waitUntil(promise: Promise<any>): void;
 }
+interface CloudflareHandlerBaseOptions {
+    botDetector?: BotDetector;
+    enforcement?: EnforcementMode;
+    analyticsEnabled?: boolean;
+    /** Forward allowed requests to this origin instead of `request.url`. */
+    originUrl?: string;
+}
+interface CloudflareHandlerWithRSL extends CloudflareHandlerBaseOptions {
+    /** Serve the merchant's license at `/license.xml`. Default: `false`. */
+    enableRSL: true;
+    enableRobotsTxt?: boolean;
+    /** Merchant system URN whose license is served. */
+    merchantSystemUrn: string;
+}
+interface CloudflareHandlerWithRobotsTxt extends CloudflareHandlerBaseOptions {
+    enableRSL?: boolean;
+    /** Serve the robots.txt saved in Supertab Connect at `/robots.txt`, or the origin's when there is none. Default: `false`. */
+    enableRobotsTxt: true;
+    /** Merchant system URN whose robots.txt is served. */
+    merchantSystemUrn: string;
+}
+interface CloudflareHandlerWithoutHostedFiles extends CloudflareHandlerBaseOptions {
+    enableRSL?: false;
+    enableRobotsTxt?: false;
+    merchantSystemUrn?: string;
+}
+type CloudflareHandlerOptions = CloudflareHandlerWithRSL | CloudflareHandlerWithRobotsTxt | CloudflareHandlerWithoutHostedFiles;
 interface FastlyHandlerBaseOptions {
     botDetector?: BotDetector;
     enforcement?: EnforcementMode;
     analyticsEnabled?: boolean;
     /**
      * Merchant system URN, stamped onto Fastly analytics rows (the relay derives it server-side;
-     * the Fastly → S3 path must carry it). Required when `enableRSL`, and for native Fastly logging
-     * (with `logEndpoint`); without it analytics falls back to the HTTP relay.
+     * the Fastly → S3 path must carry it). Required when `enableRSL` or `enableRobotsTxt`,
+     * and for native Fastly logging (with `logEndpoint`); without it analytics falls back to the HTTP relay.
      */
     merchantSystemUrn?: string;
     /**
@@ -206,16 +233,31 @@ interface FastlyHandlerBaseOptions {
      * viewer traffic to the merchant origin.
      */
     connectBackend?: string;
+    /**
+     * Set to `true` when a Fastly VCL service chains requests to this Compute service and sets
+     * `X-Original-Request-URL`. The SDK then takes the viewer URL from that header instead of
+     * `request.url`. Default: `false`.
+     */
+    behindVcl?: boolean;
 }
 interface FastlyHandlerWithRSL extends FastlyHandlerBaseOptions {
     enableRSL: true;
+    enableRobotsTxt?: boolean;
     /** Required for RSL license.xml hosting (also used to stamp analytics rows when enabled). */
     merchantSystemUrn: string;
 }
-interface FastlyHandlerWithoutRSL extends FastlyHandlerBaseOptions {
-    enableRSL?: false;
+interface FastlyHandlerWithRobotsTxt extends FastlyHandlerBaseOptions {
+    enableRSL?: boolean;
+    /** Serve the robots.txt saved in Supertab Connect at `/robots.txt`, or the origin's when there is none. Default: `false`. */
+    enableRobotsTxt: true;
+    /** Merchant system URN whose robots.txt is served. */
+    merchantSystemUrn: string;
 }
-type FastlyHandlerOptions = FastlyHandlerWithRSL | FastlyHandlerWithoutRSL;
+interface FastlyHandlerWithoutHostedFiles extends FastlyHandlerBaseOptions {
+    enableRSL?: false;
+    enableRobotsTxt?: false;
+}
+type FastlyHandlerOptions = FastlyHandlerWithRSL | FastlyHandlerWithRobotsTxt | FastlyHandlerWithoutHostedFiles;
 
 declare enum UsageType {
     ALL = "all",
@@ -497,12 +539,13 @@ declare class SupertabConnect {
      * Request a license token from the Supertab Connect token endpoint.
      * If usage type is specified and matching serverless content permits it, skips token request and returns undefined.
      *
-     * The request always carries client credentials + the resource URL, and takes one of two lanes:
-     * - RSL License path: the merchant's live public license.xml still has a `<content>` block
-     *   matching the resource. The `<license>` chunk is sent to that block's own URN-scoped
-     *   `{server}/token` endpoint, keeping the flow RSL-standards compliant.
-     * - Agreement path: no block matches. The chunk is omitted and the request goes license-less to
-     *   the generic `{baseUrl}/token` endpoint, where the backend resolves the merchant system from
+     * The request goes only to the configured Supertab Connect API (see `setBaseUrl`). It always
+     * carries client credentials + the resource URL, and takes one of two lanes:
+     * - RSL License path: the merchant's live public license.xml still has a Supertab-hosted
+     *   `<content>` block matching the resource. The `<license>` chunk is sent to that block's
+     *   own URN-scoped `{server}/token` endpoint, keeping the flow RSL-standards compliant.
+     * - Agreement path: no such block matches. The chunk is omitted and the request goes license-less
+     *   to the generic `{baseUrl}/token` endpoint, where the backend resolves the merchant system from
      *   the resource URL and the customer's single Active Agreement and mints against that
      *   Agreement's pinned license snapshot. Entitlement is decided server-side, so a diverged
      *   license.xml that no longer grants the resource never vetoes the request client-side.
@@ -538,15 +581,15 @@ declare class SupertabConnect {
      *   so the Worker URL clients hit and the origin URL the Worker forwards to can differ.
      *   Production Cloudflare deployments using Workers Routes can omit this — `fetch(request)`
      *   already resolves to the origin via Cloudflare's edge.
-     * @returns The origin response for allowed traffic, or the SDK's block/challenge response.
+     * @param options.enableRSL Serve license.xml at /license.xml for RSL-compliant clients (default: false)
+     * @param options.enableRobotsTxt Serve the robots.txt saved in Supertab Connect at /robots.txt,
+     *   or the origin's when none is saved or the API is unavailable (default: false)
+     * @param options.merchantSystemUrn Merchant system URN whose files are served. Required when `enableRSL` or `enableRobotsTxt`.
+     * @returns The origin response for allowed traffic, the license.xml response when `enableRSL`
+     *   and the path matches, or the SDK's block/challenge response.
      *   Never throws — on an internal error the request is forwarded to the origin unchanged.
      */
-    static cloudflareHandleRequests(request: Request, env: Env, ctx: ExecutionContext, options?: {
-        botDetector?: BotDetector;
-        enforcement?: EnforcementMode;
-        analyticsEnabled?: boolean;
-        originUrl?: string;
-    }): Promise<Response>;
+    static cloudflareHandleRequests(request: Request, env: Env, ctx: ExecutionContext, options?: CloudflareHandlerOptions): Promise<Response>;
     /**
      * Handle incoming requests for Fastly Compute.
      * @param event The Fastly `FetchEvent`. Viewer IP/geo/JA3 are resolved internally: on a
@@ -556,11 +599,13 @@ declare class SupertabConnect {
      * @param originBackend The Fastly backend name to forward allowed requests to
      * @param options Optional configuration items
      * @param options.enableRSL Serve license.xml at /license.xml for RSL-compliant clients (default: false)
+     * @param options.enableRobotsTxt Serve the robots.txt saved in Supertab Connect at /robots.txt,
+     *   or the origin's when none is saved or the API is unavailable (default: false)
      * @param options.botDetector Custom bot detection function
      * @param options.enforcement Enforcement mode (default: OBSERVE)
      * @param options.analyticsEnabled Toggle relay analytics emission (default: false)
      * @param options.merchantSystemUrn Merchant system URN stamped onto Fastly analytics rows.
-     *   Required when `enableRSL`, and for native Fastly logging alongside `logEndpoint`;
+     *   Required when `enableRSL` or `enableRobotsTxt`, and for native Fastly logging alongside `logEndpoint`;
      *   without it analytics falls back to the HTTP relay.
      * @param options.logEndpoint Named Fastly logging endpoint to emit bot events to — must match
      *   the endpoint configured on the Fastly service. Set it to enable native Fastly logging;
@@ -568,6 +613,8 @@ declare class SupertabConnect {
      * @param options.connectBackend Backend carrying the SDK's own Connect-API calls — license.xml,
      *   JWKS, events, analytics (default: `stc-backend`). Set it when the service names that backend
      *   differently. Distinct from `originBackend`, which carries viewer traffic to your origin.
+     * @param options.behindVcl Set to `true` when a Fastly VCL service chains requests here and sets
+     *   `X-Original-Request-URL`; the viewer URL is then read from that header (default: false).
      * @returns The origin response for allowed traffic, the license.xml response when `enableRSL`
      *   and the path matches, or the SDK's block/challenge response. Never throws — on an internal
      *   error the request is forwarded to `originBackend` unchanged.
@@ -603,4 +650,4 @@ declare class SupertabConnect {
     static cloudfrontHandleRequests<TRequest extends Record<string, any>>(event: CloudFrontRequestEvent<TRequest>, options: CloudfrontHandlerOptions): Promise<CloudFrontRequestResult<TRequest>>;
 }
 
-export { type AnalyticsEvent, type AnalyticsTransport, type BotDetector, CDNStatusDescription, type CloudFrontRequestEvent, type CloudFrontRequestResult, type CloudfrontHandlerOptions, DEFAULT_BACKGROUND_WORK_TIMEOUT_MS, EnforcementMode, type Env, type ExecutionContext, type FastlyFetchEvent, type FastlyHandlerOptions, HandlerAction, type HandlerResult, LicenseTokenInvalidReason, type RSLVerificationResult, SupertabConnect, type SupertabConnectConfig, UsageType, defaultBotDetector, selectFastlyAnalyticsTransport };
+export { type AnalyticsEvent, type AnalyticsTransport, type BotDetector, CDNStatusDescription, type CloudFrontRequestEvent, type CloudFrontRequestResult, type CloudflareHandlerOptions, type CloudfrontHandlerOptions, DEFAULT_BACKGROUND_WORK_TIMEOUT_MS, EnforcementMode, type Env, type ExecutionContext, type FastlyFetchEvent, type FastlyHandlerOptions, HandlerAction, type HandlerResult, LicenseTokenInvalidReason, type RSLVerificationResult, SupertabConnect, type SupertabConnectConfig, UsageType, defaultBotDetector, selectFastlyAnalyticsTransport };
