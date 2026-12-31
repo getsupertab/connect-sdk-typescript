@@ -12,9 +12,7 @@ const licenseTokenCache = new Map<string, CachedToken>();
 type CachedLicenseXml = { xml: string; fetchedAt: number };
 const LICENSE_XML_TTL_SECONDS = 15 * 60; // 15 minutes
 
-// Default Supertab Connect API base. A merchant's robots.txt may advertise several
-// licensing providers (e.g. rslcollective + Supertab); selection prefers the block whose
-// token `server` is on this host, falling back to another provider only when none match.
+// Default Supertab Connect API base. Tokens are only ever requested from this origin.
 // Mirrors SupertabConnect.baseUrl in index.ts; the class passes its configured value.
 const DEFAULT_SUPERTAB_BASE_URL = "https://api-connect.supertab.co";
 
@@ -254,38 +252,31 @@ async function tryFetchOriginLicenseXml(
   }
 }
 
-/** True when `server`'s host matches the configured Supertab API base host. */
+/** True when `server` has the same origin (scheme, host, port) as the configured Supertab API base. */
 function isSupertabServer(server: string | undefined, supertabBaseUrl: string): boolean {
   if (!server) return false;
   try {
-    return new URL(server).host === new URL(supertabBaseUrl).host;
+    return new URL(server).origin === new URL(supertabBaseUrl).origin;
   } catch {
     return false;
   }
 }
 
-/** Pick the content block obtainLicenseToken would mint against: match the resource
- *  URL first, then prefer a Supertab-hosted match among server-bearing blocks;
- *  fall back to the best match among all server-bearing blocks when none match on
- *  a Supertab host. Returns the best resource match, or null. */
+/** Pick the content block obtainLicenseToken would mint against: the best resource match
+ *  among blocks whose `server` is the configured Supertab API, or null. */
 function selectMintableContent(
   contentBlocks: ContentBlock[],
   resourceUrl: string,
   supertabBaseUrl: string,
   debug?: boolean
 ): ContentBlock | null {
-  const withServer = contentBlocks.filter((b) => !!b.server);
-  const supertab = withServer.filter((b) => isSupertabServer(b.server, supertabBaseUrl));
-  // Prefer a Supertab-hosted match; fall back to the best match among all providers.
-  return (
-    findBestMatchingContent(supertab, resourceUrl, debug) ??
-    findBestMatchingContent(withServer, resourceUrl, debug)
-  );
+  const supertab = contentBlocks.filter((b) => isSupertabServer(b.server, supertabBaseUrl));
+  return findBestMatchingContent(supertab, resourceUrl, debug);
 }
 
 // Where to mint a token. Two lanes (STC-808):
-//  - matched (RSL License path): a <content> block path-matched → mint against that block's
-//    URN-scoped `server` and send its <license> chunk. `scope` is the block's urlPattern.
+//  - matched (RSL License path): a Supertab-hosted <content> block path-matched → mint against
+//    that block's URN-scoped `server` and send its <license> chunk. `scope` is the block's urlPattern.
 //  - agreement path: no block matched → mint license-less against the generic `{baseUrl}/token`
 //    (see selectTokenEndpoint). `server` is the Supertab API base, `scope` is the origin,
 //    `licenseXml` is undefined.
@@ -293,8 +284,8 @@ type TokenEndpoint = { server: string; scope: string; matched: boolean; licenseX
 
 /** Resolve where to mint, decoupled from whether the live license.xml still grants the
  *  resource (STC-808). Two lanes:
- *  - matched: a <content> block path-matched → RSL License path. Mint against the block's own
- *    URN-scoped `server` and send its <license> chunk; `scope` is the block's urlPattern.
+ *  - matched: a Supertab-hosted <content> block path-matched → RSL License path. Mint against
+ *    the block's own URN-scoped `server` and send its <license> chunk; `scope` is the block's urlPattern.
  *  - no match: the Agreement path. The backend resolves the merchant system from the resource
  *    URL and the customer's single Active Agreement, so we don't need a URN from the license.
  *    Mint license-less against the generic `{supertabBaseUrl}/token`; `scope` is the origin so
@@ -320,32 +311,16 @@ function selectTokenEndpoint(
   }
   if (debug) {
     console.debug(
-      `No <content> block matches ${resourceUrl}; license-less mint against generic ${supertabBaseUrl}/token (backend resolves the Agreement)`
+      `No Supertab-hosted <content> block matches ${resourceUrl}; license-less mint against generic ${supertabBaseUrl}/token (backend resolves the Agreement)`
     );
   }
   return { server: supertabBaseUrl, scope: origin, matched: false };
 }
 
-type MintClass = "supertab" | "other" | "none";
-
-/** Classify a license.xml for the resource via the same selection the mint path uses. */
-function classifyLicenseXml(
-  xml: string,
-  resourceUrl: string,
-  supertabBaseUrl: string,
-  debug?: boolean
-): MintClass {
-  const block = selectMintableContent(parseContentElements(xml, debug), resourceUrl, supertabBaseUrl, debug);
-  if (!block) return "none";
-  return isSupertabServer(block.server, supertabBaseUrl) ? "supertab" : "other";
-}
-
 /**
  * Resolve a license.xml via robots.txt `License:` directives, origin having failed.
- * Follows directives in document order. Prefers the first directive whose mintable
- * block is Supertab-hosted, returning immediately; otherwise falls back to the first
- * mintable directive of any other provider. Throws a discovery-specific error if none
- * qualify.
+ * Follows directives in document order and returns the first with a Supertab-hosted
+ * block for the resource. Throws a discovery-specific error if none qualify.
  */
 async function discoverLicenseXmlViaRobots(
   origin: string,
@@ -372,7 +347,6 @@ async function discoverLicenseXmlViaRobots(
     );
   }
 
-  let fallback: string | null = null;
   for (const licenseUrl of directives) {
     try {
       const response = await fetch(licenseUrl, { headers: { "User-Agent": SDK_USER_AGENT } });
@@ -381,22 +355,15 @@ async function discoverLicenseXmlViaRobots(
         continue;
       }
       const xml = await response.text();
-      const cls = classifyLicenseXml(xml, resourceUrl, supertabBaseUrl, debug);
-      if (cls === "supertab") {
+      if (selectMintableContent(parseContentElements(xml, debug), resourceUrl, supertabBaseUrl, debug)) {
         if (debug) console.debug(`Resolved Supertab license via robots.txt directive ${licenseUrl}`);
-        return xml; // preferred provider — stop looking
+        return xml;
       }
-      if (cls === "other" && fallback === null) {
-        if (debug) console.debug(`Directive ${licenseUrl} is mintable but not Supertab-hosted; holding as fallback`);
-        fallback = xml;
-      } else if (debug && cls === "none") {
-        console.debug(`License directive ${licenseUrl} has no mintable block for ${resourceUrl}, skipping`);
-      }
+      if (debug) console.debug(`License directive ${licenseUrl} has no mintable block for ${resourceUrl}, skipping`);
     } catch (err) {
       if (debug) console.debug(`License directive ${licenseUrl} fetch failed (${String(err)}), skipping`);
     }
   }
-  if (fallback !== null) return fallback;
   throw new Error(`No mintable RSL license found via robots.txt for ${resourceUrl}`);
 }
 
@@ -619,9 +586,8 @@ export type { TokenEndpoint };
 
 export async function obtainLicenseToken(
   { clientId, clientSecret, resourceUrl, usage, debug }: ObtainLicenseTokenParams,
-  // Supertab Connect API base whose host the mint `server` is preferred to match when a
-  // merchant advertises multiple licensing providers. Internal — the SupertabConnect class
-  // injects its configured baseUrl; not a public per-call option.
+  // Supertab Connect API base, the only origin tokens are requested from. Internal — the
+  // SupertabConnect class injects its configured baseUrl; not a public per-call option.
   supertabBaseUrl: string = DEFAULT_SUPERTAB_BASE_URL
 ): Promise<string | undefined> {
   const xml = await fetchLicenseXml(resourceUrl, supertabBaseUrl, debug);
@@ -675,7 +641,7 @@ export async function obtainLicenseToken(
     console.debug(
       endpoint.matched
         ? `Matched content block for resource URL: ${resourceUrl}`
-        : `No matching <content> block for ${resourceUrl}; license-less mint via generic /token (backend resolves the Agreement)`
+        : `No matching Supertab-hosted <content> block for ${resourceUrl}; license-less mint via generic /token (backend resolves the Agreement)`
     );
   }
 
@@ -715,6 +681,7 @@ export async function obtainLicenseToken(
       "User-Agent": SDK_USER_AGENT,
     },
     body: payload.toString(),
+    redirect: "manual",
   };
 
   const token = await retrieveLicenseToken(tokenEndpoint, requestOptions, debug);
