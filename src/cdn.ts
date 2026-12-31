@@ -153,6 +153,11 @@ function applyResponseHeaders(response: Response, headers?: Record<string, strin
   return merged;
 }
 
+/** Only reads get the hosted license; other methods are handled like any other request. */
+function isLicenseRead(method: string, url: string): boolean {
+  return (method === "GET" || method === "HEAD") && new URL(url).pathname === "/license.xml";
+}
+
 export async function handleCloudflareRequest(
   handler: RequestHandler,
   request: Request,
@@ -164,7 +169,7 @@ export async function handleCloudflareRequest(
     merchantSystemUrn: string;
   }
 ): Promise<Response> {
-  if (rslOptions && new URL(request.url).pathname === "/license.xml") {
+  if (rslOptions && isLicenseRead(request.method, request.url)) {
     return await hostRSLicenseXML(rslOptions.baseUrl, rslOptions.merchantSystemUrn);
   }
 
@@ -272,7 +277,7 @@ export async function handleFastlyRequest(
 ): Promise<Response> {
   const originalUrl = (behindVcl && request.headers.get("x-original-request-url")) || request.url;
 
-  if (rslOptions && new URL(originalUrl).pathname === "/license.xml") {
+  if (rslOptions && isLicenseRead(request.method, originalUrl)) {
     return await hostRSLicenseXML(
       rslOptions.baseUrl,
       rslOptions.merchantSystemUrn

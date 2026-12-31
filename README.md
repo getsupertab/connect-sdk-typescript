@@ -360,7 +360,7 @@ Convenience handler for Cloudflare Workers. Reads config from Worker environment
 - `request` (`Request`): The incoming Worker request
 - `env` (`Env`): Worker environment bindings
 - `ctx` (`ExecutionContext`): Worker execution context
-- `options.enableRSL` (`boolean`, optional): Serve `license.xml` at `/license.xml` for RSL-compliant clients (default: `false`)
+- `options.enableRSL` (`boolean`, optional): Serve `license.xml` at `/license.xml` for `GET` and `HEAD` requests (default: `false`)
 - `options.merchantSystemUrn` (`string`): Your website URN. Required when `enableRSL` is `true`
 - `options.originUrl` (`string`, optional): Origin to forward allowed requests to, when the Worker isn't on your origin's hostname
 - `options.botDetector` (`BotDetector`, optional): Custom bot detection function
@@ -392,7 +392,7 @@ Convenience handler for Fastly Compute.
 - `options.behindVcl` (`boolean`, optional): Set it to `true` when a Fastly VCL service chains
   requests to this Compute service and sets `X-Original-Request-URL`. The SDK then reads the
   viewer URL from that header; otherwise it uses the request's own URL (default: `false`)
-- `options.enableRSL` (`boolean`, optional): Serve `license.xml` at `/license.xml` for RSL-compliant clients (default: `false`)
+- `options.enableRSL` (`boolean`, optional): Serve `license.xml` at `/license.xml` for `GET` and `HEAD` requests (default: `false`)
 - `options.merchantSystemUrn` (`string`): Required when `enableRSL` is `true` (to fetch `license.xml`) and when using native Fastly logging (`logEndpoint`, to stamp analytics rows with merchant identity). Enforced at the type level via a discriminated union (`FastlyHandlerOptions`).
 - `options.logEndpoint` (`string`, optional): Name of a Fastly real-time logging endpoint. When set (with `merchantSystemUrn`), analytics events are delivered through native Fastly logging (→ S3 → Tinybird) instead of the HTTP relay. Omit it to use the relay.
 - `options.botDetector` (`BotDetector`, optional): Custom bot detection function

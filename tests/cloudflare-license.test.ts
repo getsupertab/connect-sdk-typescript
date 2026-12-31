@@ -37,6 +37,31 @@ describe("cloudflareHandleRequests enableRSL", () => {
     expect(mock).toHaveBeenCalledTimes(1);
   });
 
+  it("serves HEAD requests too", async () => {
+    stubFetch();
+
+    const response = await SupertabConnect.cloudflareHandleRequests(
+      new Request("https://example.com/license.xml", { method: "HEAD" }), env, ctx, rsl
+    );
+
+    expect(response.headers.get("Content-Type")).toBe("application/rsl+xml");
+  });
+
+  it.each(["POST", "PUT", "DELETE", "OPTIONS"])("blocks a tokenless bot's %s in enforce mode", async (method) => {
+    const mock = stubFetch();
+    const request = new Request("https://example.com/license.xml", { method });
+    const options = { ...rsl, enforcement: EnforcementMode.ENFORCE, botDetector: () => true };
+
+    const cloudflare = await SupertabConnect.cloudflareHandleRequests(request, env, ctx, options);
+    const fastly = await SupertabConnect.fastlyHandleRequests(
+      { request, client: { address: "192.0.2.1", geo: null, tlsJA3MD5: null }, waitUntil: () => {} },
+      "test", "origin", options
+    );
+
+    expect([cloudflare.status, fastly.status]).toEqual([401, 401]);
+    expect(mock).not.toHaveBeenCalled();
+  });
+
   it("answers 404 when the API has no license, without asking the origin", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const mock = stubFetch(() => new Response("nope", { status: 404 }));
