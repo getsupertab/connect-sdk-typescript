@@ -238,16 +238,29 @@ interface CloudflareHandlerBaseOptions {
 interface CloudflareHandlerWithRSL extends CloudflareHandlerBaseOptions {
   /** Serve the merchant's license at `/license.xml`. Default: `false`. */
   enableRSL: true;
+  enableRobotsTxt?: boolean;
   /** Merchant system URN whose license is served. */
   merchantSystemUrn: string;
 }
 
-interface CloudflareHandlerWithoutRSL extends CloudflareHandlerBaseOptions {
+interface CloudflareHandlerWithRobotsTxt extends CloudflareHandlerBaseOptions {
+  enableRSL?: boolean;
+  /** Serve the robots.txt saved in Supertab Connect at `/robots.txt`, or the origin's when there is none. Default: `false`. */
+  enableRobotsTxt: true;
+  /** Merchant system URN whose robots.txt is served. */
+  merchantSystemUrn: string;
+}
+
+interface CloudflareHandlerWithoutHostedFiles extends CloudflareHandlerBaseOptions {
   enableRSL?: false;
+  enableRobotsTxt?: false;
   merchantSystemUrn?: string;
 }
 
-export type CloudflareHandlerOptions = CloudflareHandlerWithRSL | CloudflareHandlerWithoutRSL;
+export type CloudflareHandlerOptions =
+  | CloudflareHandlerWithRSL
+  | CloudflareHandlerWithRobotsTxt
+  | CloudflareHandlerWithoutHostedFiles;
 
 interface FastlyHandlerBaseOptions {
   botDetector?: BotDetector;
@@ -255,8 +268,8 @@ interface FastlyHandlerBaseOptions {
   analyticsEnabled?: boolean;
   /**
    * Merchant system URN, stamped onto Fastly analytics rows (the relay derives it server-side;
-   * the Fastly → S3 path must carry it). Required when `enableRSL`, and for native Fastly logging
-   * (with `logEndpoint`); without it analytics falls back to the HTTP relay.
+   * the Fastly → S3 path must carry it). Required when `enableRSL` or `enableRobotsTxt`,
+   * and for native Fastly logging (with `logEndpoint`); without it analytics falls back to the HTTP relay.
    */
   merchantSystemUrn?: string;
   /**
@@ -282,12 +295,25 @@ interface FastlyHandlerBaseOptions {
 
 interface FastlyHandlerWithRSL extends FastlyHandlerBaseOptions {
   enableRSL: true;
+  enableRobotsTxt?: boolean;
   /** Required for RSL license.xml hosting (also used to stamp analytics rows when enabled). */
   merchantSystemUrn: string;
 }
 
-interface FastlyHandlerWithoutRSL extends FastlyHandlerBaseOptions {
-  enableRSL?: false;
+interface FastlyHandlerWithRobotsTxt extends FastlyHandlerBaseOptions {
+  enableRSL?: boolean;
+  /** Serve the robots.txt saved in Supertab Connect at `/robots.txt`, or the origin's when there is none. Default: `false`. */
+  enableRobotsTxt: true;
+  /** Merchant system URN whose robots.txt is served. */
+  merchantSystemUrn: string;
 }
 
-export type FastlyHandlerOptions = FastlyHandlerWithRSL | FastlyHandlerWithoutRSL;
+interface FastlyHandlerWithoutHostedFiles extends FastlyHandlerBaseOptions {
+  enableRSL?: false;
+  enableRobotsTxt?: false;
+}
+
+export type FastlyHandlerOptions =
+  | FastlyHandlerWithRSL
+  | FastlyHandlerWithRobotsTxt
+  | FastlyHandlerWithoutHostedFiles;

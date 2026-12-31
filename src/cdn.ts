@@ -9,6 +9,7 @@ import {
 } from "./types";
 import { CdnRequestSignals, ClientIpSource, StatusSource } from "./analytics/types";
 import { hostRSLicenseXML } from "./license";
+import { fetchHostedRobotsTxt } from "./robots";
 
 /**
  * Default budget (ms) for the pre-response background-work wait on CloudFront, applied when
@@ -153,9 +154,9 @@ function applyResponseHeaders(response: Response, headers?: Record<string, strin
   return merged;
 }
 
-/** Only reads get the hosted license; other methods are handled like any other request. */
-function isLicenseRead(method: string, url: string): boolean {
-  return (method === "GET" || method === "HEAD") && new URL(url).pathname === "/license.xml";
+/** Only reads get a hosted file; other methods are handled like any other request. */
+function isFileRead(method: string, url: string, path: "/license.xml" | "/robots.txt"): boolean {
+  return (method === "GET" || method === "HEAD") && new URL(url).pathname === path;
 }
 
 export async function handleCloudflareRequest(
@@ -167,9 +168,14 @@ export async function handleCloudflareRequest(
   rslOptions?: {
     baseUrl: string;
     merchantSystemUrn: string;
+  },
+  // Set to serve the saved `/robots.txt`, falling back to the origin's.
+  robotsOptions?: {
+    baseUrl: string;
+    merchantSystemUrn: string;
   }
 ): Promise<Response> {
-  if (rslOptions && isLicenseRead(request.method, request.url)) {
+  if (rslOptions && isFileRead(request.method, request.url, "/license.xml")) {
     return await hostRSLicenseXML(rslOptions.baseUrl, rslOptions.merchantSystemUrn);
   }
 
@@ -227,7 +233,11 @@ export async function handleCloudflareRequest(
     source = "origin_error";
     let originResponse: Response;
     try {
-      originResponse = await fetch(fetchTarget);
+      const robotsTxt =
+        robotsOptions && isFileRead(request.method, request.url, "/robots.txt")
+          ? await fetchHostedRobotsTxt(robotsOptions.baseUrl, robotsOptions.merchantSystemUrn)
+          : null;
+      originResponse = robotsTxt ?? (await fetch(fetchTarget));
     } catch {
       // Fail open here rather than leaving it to cloudflareHandleRequests, so the status
       // reported is the one the client actually receives. Reporting from a boundary the
@@ -251,6 +261,7 @@ export async function handleCloudflareRequest(
  * @param rslOptions.baseUrl Base URL used when generating the hosted license XML response.
  * @param rslOptions.merchantSystemUrn Merchant system URN for fetching the license from Supertab Connect.
  * @param behindVcl Whether a Fastly VCL service chains requests here and sets `X-Original-Request-URL` (default: false).
+ * @param robotsOptions Optional configuration for serving the saved `/robots.txt`, falling back to the origin's.
  */
 export async function handleFastlyRequest(
   handler: RequestHandler,
@@ -273,11 +284,15 @@ export async function handleFastlyRequest(
   // they settle — the BLOCK path returns immediately, with no origin fetch to
   // incidentally keep the instance up.
   ctx?: ExecutionContext,
-  behindVcl: boolean = false
+  behindVcl: boolean = false,
+  robotsOptions?: {
+    baseUrl: string;
+    merchantSystemUrn: string;
+  }
 ): Promise<Response> {
   const originalUrl = (behindVcl && request.headers.get("x-original-request-url")) || request.url;
 
-  if (rslOptions && isLicenseRead(request.method, originalUrl)) {
+  if (rslOptions && isFileRead(request.method, originalUrl, "/license.xml")) {
     return await hostRSLicenseXML(
       rslOptions.baseUrl,
       rslOptions.merchantSystemUrn
@@ -342,7 +357,11 @@ export async function handleFastlyRequest(
     source = "origin_error";
     let originResponse: Response;
     try {
-      originResponse = await fetch(request, { backend: originBackend } as RequestInit);
+      const robotsTxt =
+        robotsOptions && isFileRead(request.method, originalUrl, "/robots.txt")
+          ? await fetchHostedRobotsTxt(robotsOptions.baseUrl, robotsOptions.merchantSystemUrn)
+          : null;
+      originResponse = robotsTxt ?? (await fetch(request, { backend: originBackend } as RequestInit));
     } catch {
       // See handleCloudflareRequest: fail open here so the reported status is the one the
       // client receives, rather than letting fastlyHandleRequests retry outside the reporter.
