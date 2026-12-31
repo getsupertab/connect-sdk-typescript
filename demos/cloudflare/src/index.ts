@@ -42,21 +42,6 @@ function parseEnforcement(s: string | null): EnforcementMode | undefined {
 	}
 }
 
-async function proxyLicenseXml(env: DemoEnv): Promise<Response> {
-	if (!env.SUPERTAB_BASE_URL || !env.MERCHANT_SYSTEM_URN) {
-		return new Response(
-			"license.xml proxy not configured: set SUPERTAB_BASE_URL and MERCHANT_SYSTEM_URN",
-			{ status: 500 },
-		);
-	}
-	const upstream = `${env.SUPERTAB_BASE_URL}/merchants/systems/${env.MERCHANT_SYSTEM_URN}/license.xml`;
-	const upstreamRes = await fetch(upstream, { method: "GET", redirect: "manual" });
-	return new Response(upstreamRes.body, {
-		status: upstreamRes.status,
-		headers: upstreamRes.headers,
-	});
-}
-
 export default {
 	async fetch(request: Request, env: DemoEnv, ctx: ExecutionContext): Promise<Response> {
 		if (env.SUPERTAB_BASE_URL) {
@@ -89,12 +74,6 @@ export default {
 			}, null, 2), { headers: { "Content-Type": "application/json" } });
 		}
 
-		// /license.xml proxies straight to the local backend; the SDK is not
-		// involved on this path (in prod it sits on a separate Worker route).
-		if (incoming.pathname === "/license.xml") {
-			return proxyLicenseXml(env);
-		}
-
 		// Defaults: OBSERVE mode, bot detection off. Tests can override
 		// per-request when ALLOW_TEST_OVERRIDES=true.
 		let enforcement: EnforcementMode = EnforcementMode.OBSERVE;
@@ -120,6 +99,8 @@ export default {
 			botDetector,
 			analyticsEnabled: env.ANALYTICS_ENABLED === "true",
 			originUrl: env.ORIGIN_URL,
+			enableRSL: true,
+			merchantSystemUrn: env.MERCHANT_SYSTEM_URN,
 		});
 	},
 };

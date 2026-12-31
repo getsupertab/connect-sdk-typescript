@@ -157,8 +157,17 @@ export async function handleCloudflareRequest(
   handler: RequestHandler,
   request: Request,
   ctx: ExecutionContext,
-  originUrl?: string
+  originUrl?: string,
+  // Set to serve `/license.xml` directly from the edge.
+  rslOptions?: {
+    baseUrl: string;
+    merchantSystemUrn: string;
+  }
 ): Promise<Response> {
+  if (rslOptions && new URL(request.url).pathname === "/license.xml") {
+    return await hostRSLicenseXML(rslOptions.baseUrl, rslOptions.merchantSystemUrn);
+  }
+
   const cf = (request as unknown as { cf?: Record<string, any> }).cf;
   // Read once and branch on truthiness for both: `.has()` would report `cdn_declared` for a
   // present-but-empty header, whose address normalizes to the "::" sentinel.

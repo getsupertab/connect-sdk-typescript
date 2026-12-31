@@ -351,7 +351,7 @@ Handles an incoming request end-to-end: extracts the license token from the `Aut
 
 `GET` and `HEAD` requests for `/robots.txt` and `/license.xml` are always allowed, with or without a license token, in every enforcement mode, so crawlers can read both files whatever they send. A token sent with such a request is not verified and not billed. The SDK adds no RSL signal headers to these responses, and when analytics is enabled the decision is recorded with `final_action: "allow"` (and `token_outcome: "not_validated"` when a token was sent). Only the exact path at the site root matches (case-sensitive, no trailing slash, query string ignored). The path is read from `request.url`, which a `Request` has already normalised (so `/static/../robots.txt` counts as `/robots.txt`); if your origin receives a different or un-normalised path, pass that path as `context.forwardedPath` and it must match exactly as well, which the built-in CDN handlers already do.
 
-### `cloudflareHandleRequests(request, env, ctx): Promise<Response>` (static)
+### `cloudflareHandleRequests(request, env, ctx, options?): Promise<Response>` (static)
 
 Convenience handler for Cloudflare Workers. Reads config from Worker environment bindings (`MERCHANT_API_KEY`).
 
@@ -360,6 +360,19 @@ Convenience handler for Cloudflare Workers. Reads config from Worker environment
 - `request` (`Request`): The incoming Worker request
 - `env` (`Env`): Worker environment bindings
 - `ctx` (`ExecutionContext`): Worker execution context
+- `options.enableRSL` (`boolean`, optional): Serve `license.xml` at `/license.xml` for RSL-compliant clients (default: `false`)
+- `options.merchantSystemUrn` (`string`): Your website URN. Required when `enableRSL` is `true`
+- `options.originUrl` (`string`, optional): Origin to forward allowed requests to, when the Worker isn't on your origin's hostname
+- `options.botDetector` (`BotDetector`, optional): Custom bot detection function
+- `options.enforcement` (`EnforcementMode`, optional): Enforcement mode (default `OBSERVE`)
+- `options.analyticsEnabled` (`boolean`, optional): Emit analytics events (default `false`)
+
+```ts
+return SupertabConnect.cloudflareHandleRequests(request, env, ctx, {
+  enableRSL: true,
+  merchantSystemUrn: "your_website_urn",
+});
+```
 
 ### `fastlyHandleRequests(event, merchantApiKey, originBackend, options?): Promise<Response>` (static)
 

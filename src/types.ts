@@ -227,6 +227,28 @@ export interface FastlyFetchEvent {
   waitUntil(promise: Promise<any>): void;
 }
 
+interface CloudflareHandlerBaseOptions {
+  botDetector?: BotDetector;
+  enforcement?: EnforcementMode;
+  analyticsEnabled?: boolean;
+  /** Forward allowed requests to this origin instead of `request.url`. */
+  originUrl?: string;
+}
+
+interface CloudflareHandlerWithRSL extends CloudflareHandlerBaseOptions {
+  /** Serve the merchant's license at `/license.xml`. Default: `false`. */
+  enableRSL: true;
+  /** Merchant system URN whose license is served. */
+  merchantSystemUrn: string;
+}
+
+interface CloudflareHandlerWithoutRSL extends CloudflareHandlerBaseOptions {
+  enableRSL?: false;
+  merchantSystemUrn?: string;
+}
+
+export type CloudflareHandlerOptions = CloudflareHandlerWithRSL | CloudflareHandlerWithoutRSL;
+
 interface FastlyHandlerBaseOptions {
   botDetector?: BotDetector;
   enforcement?: EnforcementMode;
