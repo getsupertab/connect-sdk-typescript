@@ -644,7 +644,9 @@ export class SupertabConnect {
    *   Production Cloudflare deployments using Workers Routes can omit this — `fetch(request)`
    *   already resolves to the origin via Cloudflare's edge.
    * @param options.enableRSL Serve license.xml at /license.xml for RSL-compliant clients (default: false)
-   * @param options.merchantSystemUrn Merchant system URN whose license is served. Required when `enableRSL`.
+   * @param options.enableRobotsTxt Serve the robots.txt saved in Supertab Connect at /robots.txt,
+   *   or the origin's when none is saved or the API is unavailable (default: false)
+   * @param options.merchantSystemUrn Merchant system URN whose files are served. Required when `enableRSL` or `enableRobotsTxt`.
    * @returns The origin response for allowed traffic, the license.xml response when `enableRSL`
    *   and the path matches, or the SDK's block/challenge response.
    *   Never throws — on an internal error the request is forwarded to the origin unchanged.
@@ -665,7 +667,10 @@ export class SupertabConnect {
       const rslOptions = options?.enableRSL
         ? { baseUrl: SupertabConnect.baseUrl, merchantSystemUrn: options.merchantSystemUrn }
         : undefined;
-      return await handleCloudflareRequest(instance, request, ctx, options?.originUrl, rslOptions);
+      const robotsOptions = options?.enableRobotsTxt
+        ? { baseUrl: SupertabConnect.baseUrl, merchantSystemUrn: options.merchantSystemUrn }
+        : undefined;
+      return await handleCloudflareRequest(instance, request, ctx, options?.originUrl, rslOptions, robotsOptions);
     } catch (err) {
       console.error("[SupertabConnect] cloudflareHandleRequests failed:", err);
       return await fetch(request);
@@ -681,11 +686,13 @@ export class SupertabConnect {
    * @param originBackend The Fastly backend name to forward allowed requests to
    * @param options Optional configuration items
    * @param options.enableRSL Serve license.xml at /license.xml for RSL-compliant clients (default: false)
+   * @param options.enableRobotsTxt Serve the robots.txt saved in Supertab Connect at /robots.txt,
+   *   or the origin's when none is saved or the API is unavailable (default: false)
    * @param options.botDetector Custom bot detection function
    * @param options.enforcement Enforcement mode (default: OBSERVE)
    * @param options.analyticsEnabled Toggle relay analytics emission (default: false)
    * @param options.merchantSystemUrn Merchant system URN stamped onto Fastly analytics rows.
-   *   Required when `enableRSL`, and for native Fastly logging alongside `logEndpoint`;
+   *   Required when `enableRSL` or `enableRobotsTxt`, and for native Fastly logging alongside `logEndpoint`;
    *   without it analytics falls back to the HTTP relay.
    * @param options.logEndpoint Named Fastly logging endpoint to emit bot events to — must match
    *   the endpoint configured on the Fastly service. Set it to enable native Fastly logging;
@@ -733,6 +740,9 @@ export class SupertabConnect {
           merchantSystemUrn: options.merchantSystemUrn,
         };
       }
+      const robotsOptions = options.enableRobotsTxt
+        ? { baseUrl: SupertabConnect.baseUrl, merchantSystemUrn: options.merchantSystemUrn }
+        : undefined;
   
       const clientSignals = await resolveFastlyClientSignals(event);
       // Bridge FetchEvent.waitUntil to the analytics ExecutionContext so post-response
@@ -745,7 +755,8 @@ export class SupertabConnect {
         rslOptions,
         clientSignals,
         ctx,
-        options.behindVcl === true
+        options.behindVcl === true,
+        robotsOptions
       );
     } catch (err) {
       console.error("[SupertabConnect] fastlyHandleRequests failed:", err);
