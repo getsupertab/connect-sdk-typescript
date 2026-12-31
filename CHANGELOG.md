@@ -5,6 +5,44 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.0] — 2026-12-31
+
+### Upgrading
+
+- **Fastly VCL in front of Compute: set `behindVcl: true`.** Do it in the same deploy as the
+  upgrade. Without it license tokens are refused, the health check fails and analytics records
+  the wrong page address. Other Fastly setups need no change.
+- **Sandbox and staging customers: call `setBaseUrl` before `obtainLicenseToken`.** Tokens are
+  now requested only from the configured Connect API, which is production by default.
+
+### Changed
+
+- **The Fastly handler uses the request's own URL as the viewer URL.** It reads
+  `X-Original-Request-URL` only when `behindVcl` is `true`. On CloudFront, the viewer-request
+  trigger always builds the URL from the event; origin-request still reads the header.
+- **`obtainLicenseToken` requests tokens only from the API set with `setBaseUrl`.** A
+  `<content>` block whose `server` is on another origin is not selected; the request takes the
+  Agreement path instead.
+- **With `enableRSL` on Fastly, only `GET` and `HEAD` get the hosted license.** Other methods on
+  `/license.xml` are handled like any other request.
+
+### Added
+
+- **`behindVcl` on the Fastly handler.** For services where Fastly VCL chains requests to
+  Compute and sets `X-Original-Request-URL`. Off by default.
+- **`enableRSL` on the Cloudflare handler.** With `merchantSystemUrn`, serves `/license.xml`,
+  as the Fastly handler already does. Off by default.
+- **`enableRobotsTxt` on the Cloudflare and Fastly handlers.** With `merchantSystemUrn`, serves
+  the robots.txt saved in Supertab Connect at `/robots.txt`. The origin's own file is served
+  when none is saved or the API is unavailable. Off by default.
+
+### Fixed
+
+- **License token checks are stricter.** A token with an unknown key or a non-string issuer is
+  invalid, and the audience is matched by origin and path segment instead of by string prefix.
+- **Valid tokens are accepted on older Fastly runtimes.** With `jose` 6.2.12 or newer, the
+  platform key failed to load there, so every token was refused.
+
 ## [2.6.0] — 2026-12-16
 
 ### Changed
