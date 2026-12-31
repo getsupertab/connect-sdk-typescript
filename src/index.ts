@@ -587,12 +587,13 @@ export class SupertabConnect {
    * Request a license token from the Supertab Connect token endpoint.
    * If usage type is specified and matching serverless content permits it, skips token request and returns undefined.
    *
-   * The request always carries client credentials + the resource URL, and takes one of two lanes:
-   * - RSL License path: the merchant's live public license.xml still has a `<content>` block
-   *   matching the resource. The `<license>` chunk is sent to that block's own URN-scoped
-   *   `{server}/token` endpoint, keeping the flow RSL-standards compliant.
-   * - Agreement path: no block matches. The chunk is omitted and the request goes license-less to
-   *   the generic `{baseUrl}/token` endpoint, where the backend resolves the merchant system from
+   * The request goes only to the configured Supertab Connect API (see `setBaseUrl`). It always
+   * carries client credentials + the resource URL, and takes one of two lanes:
+   * - RSL License path: the merchant's live public license.xml still has a Supertab-hosted
+   *   `<content>` block matching the resource. The `<license>` chunk is sent to that block's
+   *   own URN-scoped `{server}/token` endpoint, keeping the flow RSL-standards compliant.
+   * - Agreement path: no such block matches. The chunk is omitted and the request goes license-less
+   *   to the generic `{baseUrl}/token` endpoint, where the backend resolves the merchant system from
    *   the resource URL and the customer's single Active Agreement and mints against that
    *   Agreement's pinned license snapshot. Entitlement is decided server-side, so a diverged
    *   license.xml that no longer grants the resource never vetoes the request client-side.

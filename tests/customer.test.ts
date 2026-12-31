@@ -229,6 +229,10 @@ describe("findBestMatchingContent", () => {
 // Each test uses a unique origin/clientId so module-level caches don't bleed
 // between tests without needing module resets.
 
+// A merchant's token server on the default Supertab Connect API base.
+const CONNECT = "https://api-connect.supertab.co";
+const CONNECT_SERVER = `${CONNECT}/urn:sys:1`;
+
 describe("obtainLicenseToken caching", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -241,7 +245,7 @@ describe("obtainLicenseToken caching", () => {
   ): string {
     return `<rsl>${entries
       .map(
-        ({ url, server = "http://token-server.com" }) =>
+        ({ url, server = CONNECT_SERVER }) =>
           `<content url="${url}" server="${server}">` +
           `<license type="test"><link rel="self" href="${server}/license"/></license>` +
           `</content>`
@@ -333,34 +337,21 @@ describe("obtainLicenseToken caching", () => {
   });
 
   it("does not share tokens across different servers for the same path-only pattern", async () => {
-    // Both origins have a path-only pattern "/articles/*" pointing to different servers.
-    // Tokens must not be shared between them.
-    const xml1 = makeLicenseXml([{ url: "/articles/*", server: "http://server-one.com" }]);
-    const xml2 = makeLicenseXml([{ url: "/articles/*", server: "http://server-two.com" }]);
-
-    let callCount = 0;
-    vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string) => {
+    // Two merchants use the same path-only pattern with their own token servers.
+    const serverFor = (n: string) => `${CONNECT}/urn:sys:${n}`;
+    const mock = vi.fn().mockImplementation((url: string) => {
       if (url.endsWith("/license.xml")) {
-        callCount++;
-        const xml = url.startsWith("http://origin-one") ? xml1 : xml2;
-        return Promise.resolve({ ok: true, text: () => Promise.resolve(xml) });
+        const n = url.startsWith("http://origin-one") ? "one" : "two";
+        return Promise.resolve({ ok: true, text: () => Promise.resolve(makeLicenseXml([{ url: "/articles/*", server: serverFor(n) }])) });
       }
-      if (url.endsWith("/token")) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ access_token: makeJwt(Math.floor(Date.now() / 1000) + 900) }) });
-      }
-      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
-    }));
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ access_token: makeJwt(Math.floor(Date.now() / 1000) + 900) }) });
+    });
+    vi.stubGlobal("fetch", mock);
 
-    const t1 = await obtainLicenseToken({ clientId: "c-shared", clientSecret: "s", resourceUrl: "http://origin-one.com/articles/foo" });
-    const t2 = await obtainLicenseToken({ clientId: "c-shared", clientSecret: "s", resourceUrl: "http://origin-two.com/articles/foo" });
+    await obtainLicenseToken({ clientId: "c-shared", clientSecret: "s", resourceUrl: "http://origin-one.com/articles/foo" });
+    await obtainLicenseToken({ clientId: "c-shared", clientSecret: "s", resourceUrl: "http://origin-two.com/articles/foo" });
 
-    // Each server issues its own token — they must not be the same cached value
-    // (different servers → different cacheKeys → two token endpoint calls)
-    // We verify by checking that two token requests were made.
-    // We can't check t1 !== t2 because the mock returns the same JWT structure,
-    // but we can confirm the token endpoint was hit twice.
-    expect(t1).toBeDefined();
-    expect(t2).toBeDefined();
+    expect(tokenFetches(mock).map(([url]) => url)).toEqual([`${serverFor("one")}/token`, `${serverFor("two")}/token`]);
   });
 
   it("re-fetches license.xml after the 15-minute TTL expires", async () => {
@@ -404,8 +395,8 @@ describe("obtainLicenseToken caching", () => {
           <permits type="usage">search</permits>
         </license>
       </content>
-      <content url="/*" server="http://token-server.com">
-        <license type="test"><link rel="self" href="http://token-server.com/license"/></license>
+      <content url="/*" server="${CONNECT_SERVER}">
+        <license type="test"><link rel="self" href="${CONNECT_SERVER}/license"/></license>
       </content>
     </rsl>`;
     const mock = mockFetch(xml, makeJwt(Math.floor(Date.now() / 1000) + 900));
@@ -430,8 +421,8 @@ describe("obtainLicenseToken caching", () => {
           <permits type="usage">search</permits>
         </license>
       </content>
-      <content url="/articles/*" server="http://token-server.com">
-        <license type="test"><link rel="self" href="http://token-server.com/license"/></license>
+      <content url="/articles/*" server="${CONNECT_SERVER}">
+        <license type="test"><link rel="self" href="${CONNECT_SERVER}/license"/></license>
       </content>
     </rsl>`;
     const mock = mockFetch(xml, makeJwt(Math.floor(Date.now() / 1000) + 900));
@@ -456,8 +447,8 @@ describe("obtainLicenseToken caching", () => {
           <permits type="usage">ai-train</permits>
         </license>
       </content>
-      <content url="/*" server="http://token-server.com">
-        <license type="test"><link rel="self" href="http://token-server.com/license"/></license>
+      <content url="/*" server="${CONNECT_SERVER}">
+        <license type="test"><link rel="self" href="${CONNECT_SERVER}/license"/></license>
       </content>
     </rsl>`;
     const mock = mockFetch(xml, makeJwt(Math.floor(Date.now() / 1000) + 900));
@@ -483,8 +474,8 @@ describe("obtainLicenseToken caching", () => {
           <prohibits type="usage">ai-train</prohibits>
         </license>
       </content>
-      <content url="/*" server="http://token-server.com">
-        <license type="test"><link rel="self" href="http://token-server.com/license"/></license>
+      <content url="/*" server="${CONNECT_SERVER}">
+        <license type="test"><link rel="self" href="${CONNECT_SERVER}/license"/></license>
       </content>
     </rsl>`;
     const mock = mockFetch(xml, makeJwt(Math.floor(Date.now() / 1000) + 900));
@@ -737,13 +728,14 @@ describe("license discovery (robots.txt)", () => {
   it("uses origin /license.xml and never fetches robots.txt when origin serves it", async () => {
     const origin = "http://disc-origin-served.com";
     const mock = mockRoutes({
-      [`${origin}/license.xml`]: { body: rsl(block(`${origin}/articles/*`, "http://mint.test")) },
+      [`${origin}/license.xml`]: { body: rsl(block(`${origin}/articles/*`, CONNECT_SERVER)) },
     });
 
     const token = await obtainLicenseToken({ clientId: "d1", clientSecret: "s", resourceUrl: `${origin}/articles/x` });
 
     expect(token).toBeDefined();
     expect(called(mock, `${origin}/robots.txt`)).toBe(false);
+    expect(called(mock, `${CONNECT_SERVER}/token`)).toBe(true);
   });
 
   it("falls back to a robots.txt License directive when origin returns 404", async () => {
@@ -752,7 +744,7 @@ describe("license discovery (robots.txt)", () => {
     const mock = mockRoutes({
       [`${origin}/license.xml`]: { ok: false, status: 404 },
       [`${origin}/robots.txt`]: { body: `License: ${licUrl}` },
-      [licUrl]: { body: rsl(block(`${origin}/articles/*`, "http://mint.test")) },
+      [licUrl]: { body: rsl(block(`${origin}/articles/*`, CONNECT_SERVER)) },
     });
 
     const token = await obtainLicenseToken({ clientId: "d2", clientSecret: "s", resourceUrl: `${origin}/articles/x` });
@@ -770,7 +762,7 @@ describe("license discovery (robots.txt)", () => {
       [`${origin}/license.xml`]: { ok: false, status: 404 },
       [`${origin}/robots.txt`]: { body: [`License: ${attrUrl}`, `License: ${paidUrl}`].join("\n") },
       [attrUrl]: { body: rsl(block(`${origin}/articles/*`)) }, // no server -> non-mintable
-      [paidUrl]: { body: rsl(block(`${origin}/articles/*`, "http://mint.test")) },
+      [paidUrl]: { body: rsl(block(`${origin}/articles/*`, CONNECT_SERVER)) },
     });
 
     const token = await obtainLicenseToken({ clientId: "d3", clientSecret: "s", resourceUrl: `${origin}/articles/x` });
@@ -824,47 +816,55 @@ describe("license discovery (robots.txt)", () => {
     expect(called(mock, `${otherServer}/token`)).toBe(false);
   });
 
-  it("prefers a matching non-Supertab block over a non-matching Supertab block for the resource", async () => {
-    const origin = "http://disc-match-then-prefer.com";
-    const supertabServer = "https://api.example"; // == supertabBaseUrl host
-    const otherServer = "https://api.rslcollective.example";
+  it.each([
+    ["another provider", "https://api.rslcollective.example"],
+    ["the same host over http", "http://api.example"],
+    ["the same host on another port", "https://api.example:8443"],
+    ["a host that starts the same", "https://api.example.other.example"],
+    ["the API host as userinfo", "https://api.example@other.example"],
+  ])("uses the Agreement path when the only matching block names %s", async (label, otherServer) => {
+    const base = "https://api.example";
+    const origin = `http://disc-other-${label.toLowerCase().replace(/ /g, "-")}.com`;
     const mock = mockRoutes({
       [`${origin}/license.xml`]: {
-        body: rsl(
-          block(`${origin}/blog/*`, supertabServer), // Supertab-hosted, but doesn't match this resource
-          block(`${origin}/videos/*`, otherServer) // non-Supertab, matches this resource
-        ),
+        body: rsl(block(`${origin}/blog/*`, `${base}/urn:sys:1`), block(`${origin}/videos/*`, otherServer)),
       },
     });
 
-    const token = await obtainLicenseToken(
-      { clientId: "dmp", clientSecret: "s", resourceUrl: `${origin}/videos/x` },
-      supertabServer
-    );
+    await obtainLicenseToken({ clientId: "do", clientSecret: "s", resourceUrl: `${origin}/videos/x` }, base);
 
-    expect(token).toBeDefined();
-    expect(called(mock, `${otherServer}/token`)).toBe(true);
-    expect(called(mock, `${supertabServer}/token`)).toBe(false);
+    const posts = mock.mock.calls.filter(([, init]) => init?.headers?.Authorization);
+    expect(posts.map(([url]) => url)).toEqual([`${base}/token`]);
+    expect(new URLSearchParams(posts[0][1].body).has("license")).toBe(false);
   });
 
-  it("falls back to a single non-Supertab provider when it is the only mintable option", async () => {
+  it("throws and requests no token when robots.txt offers only another provider's license", async () => {
     const origin = "http://disc-single-other-provider.com";
     const licUrl = "https://api.rslcollective.example/attribution.xml";
-    const otherServer = "https://api.rslcollective.example";
     const mock = mockRoutes({
       [`${origin}/license.xml`]: { ok: false, status: 404 },
       [`${origin}/robots.txt`]: { body: `License: ${licUrl}` },
-      [licUrl]: { body: rsl(block(`${origin}/*`, otherServer)) },
+      [licUrl]: { body: rsl(block(`${origin}/*`, "https://api.rslcollective.example")) },
     });
 
-    // Default supertabBaseUrl (omitted) — never matches otherServer, so "prefer" falls
-    // back to minting against the sole available provider instead of refusing outright.
-    const token = await obtainLicenseToken({
-      clientId: "d8", clientSecret: "s", resourceUrl: `${origin}/x`,
+    await expect(
+      obtainLicenseToken({ clientId: "d8", clientSecret: "s", resourceUrl: `${origin}/x` })
+    ).rejects.toThrow(/No mintable RSL license/);
+    expect(mock.mock.calls.some(([, init]) => init?.headers?.Authorization)).toBe(false);
+  });
+
+  it("does not follow a redirect from the token endpoint", async () => {
+    const origin = "http://disc-token-redirect.com";
+    const mock = mockRoutes({
+      [`${origin}/license.xml`]: { body: rsl(block(`${origin}/*`, CONNECT_SERVER)) },
+      [`${CONNECT_SERVER}/token`]: { ok: false, status: 307 },
     });
 
-    expect(token).toBeDefined();
-    expect(called(mock, `${otherServer}/token`)).toBe(true);
+    await expect(
+      obtainLicenseToken({ clientId: "d9", clientSecret: "s", resourceUrl: `${origin}/x` })
+    ).rejects.toThrow(/307/);
+    const post = mock.mock.calls.find(([url]) => url === `${CONNECT_SERVER}/token`);
+    expect(post?.[1].redirect).toBe("manual");
   });
 
   it("throws a non-mintable error when directives offer only non-mintable licenses", async () => {
@@ -899,7 +899,7 @@ describe("license discovery (robots.txt)", () => {
     const mock = mockRoutes({
       [`${origin}/license.xml`]: { ok: false, status: 404 },
       [`${origin}/robots.txt`]: { body: `License: ${licUrl}` },
-      [licUrl]: { body: rsl(block(`${origin}/articles/*`, "http://mint.test")) },
+      [licUrl]: { body: rsl(block(`${origin}/articles/*`, CONNECT_SERVER)) },
     });
 
     await obtainLicenseToken({ clientId: "d7", clientSecret: "s", resourceUrl: `${origin}/articles/x` });
