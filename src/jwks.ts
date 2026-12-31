@@ -45,7 +45,9 @@ async function fetchAndCacheJwks({
       throw new Error(`${failureMessage}: ${response.status}`);
     }
 
-    const jwksData = await response.json() as JSONWebKeySet;
+    const { keys } = await response.json() as JSONWebKeySet;
+    // Set here because newer jose versions otherwise pass `ext: undefined`, which older Fastly runtimes reject.
+    const jwksData = { keys: keys.map((key) => ({ ...key, ext: true })) };
     jwksCache.set(cacheKey, { data: jwksData, cachedAt: Date.now() });
     return jwksData;
   } catch (error) {
